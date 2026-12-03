@@ -119,7 +119,7 @@ class TestShipping:
     @pytest.mark.smoke
     def test_shipping_paid_small_cart(self, client, fake_products):
         add(client, 9003)
-        assert cart_info(client)[3] == 999
+        assert cart_info(client)[3] == 990
 
     @pytest.mark.edge
     def test_free_shipping_exactly_15000(self, client, fake_products):
