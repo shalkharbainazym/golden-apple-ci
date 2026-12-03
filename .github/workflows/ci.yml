@@ -1,0 +1,133 @@
+name: CI/CD Pipeline
+
+# Pipeline қашан іске қосылады: main-ге push, pull request, қолмен
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.11"
+  COVERAGE_MIN: 85          # Quality Gate: тест қамту шегі (%)
+
+jobs:
+  # ---------- 1. BUILD ----------
+  build:
+    name: 1. Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Тәуелділіктерді орнату
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Код компиляциясын тексеру (синтаксис)
+        run: python -m compileall -q app.py tests
+      - name: Қосымша импортталатынын тексеру
+        run: python -c "import app; print('Build OK, нұсқа:', app.VERSION)"
+
+  # ---------- 2. TEST ----------
+  test:
+    name: 2. Unit Test + Coverage
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: pytest (coverage шегімен)
+        run: |
+          pytest --junitxml=report.xml \
+                 --cov=app --cov-report=xml --cov-report=html --cov-report=term-missing \
+                 --cov-fail-under=${{ env.COVERAGE_MIN }}
+      - name: Test Report (summary)
+        if: always()
+        run: |
+          echo "### Test нәтижесі" >> $GITHUB_STEP_SUMMARY
+          python - <<'PY' >> $GITHUB_STEP_SUMMARY
+          import xml.etree.ElementTree as ET
+          r = ET.parse("report.xml").getroot()
+          s = r if r.tag == "testsuite" else r[0]
+          print(f"- Барлығы: {s.get('tests')}, failures: {s.get('failures')}, errors: {s.get('errors')}, skipped: {s.get('skipped')}")
+          PY
+      - name: Test Artifact сақтау
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            report.xml
+            coverage.xml
+            htmlcov/
+
+  # ---------- 3. STATIC ANALYSIS ----------
+  static-analysis:
+    name: 3. Static Analysis (flake8)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install flake8
+      - name: Қатаң тексеру (қате болса pipeline құлайды)
+        run: flake8 . --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Толық стиль есебі (ақпарат үшін, pipeline-ды құлатпайды)
+        run: flake8 . --exit-zero --statistics --count | tail -n 15
+
+  # ---------- 4. QUALITY GATE ----------
+  quality-gate:
+    name: 4. Quality Gate
+    needs: [test, static-analysis]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-reports
+      - name: Шарттарды тексеру
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET, sys
+          rate = float(ET.parse("coverage.xml").getroot().get("line-rate")) * 100
+          limit = float("${{ env.COVERAGE_MIN }}")
+          print(f"Coverage: {rate:.1f}% (шек: {limit}%)")
+          if rate < limit:
+              sys.exit("Quality Gate FAILED: coverage шектен төмен")
+          print("Quality Gate PASSED: тесттер өтті, static analysis таза, coverage жеткілікті")
+          PY
+
+  # ---------- 5. DEPLOY (оқу жобасында имитация) ----------
+  deploy:
+    name: 5. Deploy (имитация)
+    needs: quality-gate
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Quality Gate өтті -> сайт серверге жіберілді (имитация)"
+
+  # ---------- NOTIFICATION ----------
+  notify:
+    name: Notification
+    needs: [build, test, static-analysis, quality-gate, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Нәтижені хабарлау
+        run: |
+          echo "### Pipeline нәтижесі" >> $GITHUB_STEP_SUMMARY
+          echo "- build: ${{ needs.build.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- test: ${{ needs.test.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- static-analysis: ${{ needs.static-analysis.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- quality-gate: ${{ needs.quality-gate.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "- deploy: ${{ needs.deploy.result }}" >> $GITHUB_STEP_SUMMARY
+          echo "Қате болса GitHub e-mail арқылы автоматты түрде хабарлайды (Notifications)."
